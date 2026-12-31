@@ -11395,11 +11395,15 @@ impl Engine {
         *stopping = stopping.wrapping_add(1);
         self.thaw_for_signal(&id);
         let cancelled = by_user && self.mark_stopped(&id);
-        if !self.is_running(&id) {
+        // The run this stop signals, read in one look with its status: its
+        // exit (or removal) ends the wait, and only it gets the SIGKILL. Read
+        // any later, an exit in between would already be counted, and a
+        // start that follows would look like the same run.
+        let Some(run) = self.lock().containers.get(&id).filter(|c| c.status == Status::Running).map(|c| c.exits) else {
             // A start this stop ended is something it stopped: 204, not
             // "already stopped" (304).
             return Ok(cancelled || ended_start);
-        }
+        };
         self.note_stopping_op(&[id.as_str()]);
         self.emit_container("kill", &id, &[("signal", (libc::SIGTERM).to_string())]);
         let sig = self.lock().containers.get(&id).and_then(|c| c.spec.stop_signal).unwrap_or(libc::SIGTERM as u32);
@@ -11409,9 +11413,6 @@ impl Engine {
             self.clear_stopping_op(&id);
             return Err(e.into());
         }
-        // The run the signal went to: its exit (or removal) ends the wait,
-        // and only it gets the SIGKILL, even if another start follows.
-        let run = self.lock().containers.get(&id).map_or(0, |c| c.exits);
         let same_run = |st: &State| st.containers.get(&id).is_some_and(|c| c.status == Status::Running && c.exits == run);
         // Like Docker, the grace period is waited out without the
         // container's lock: a `kill` or `rm -f` sent meanwhile acts at once
